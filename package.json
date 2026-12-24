@@ -6,7 +6,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsx scripts/run-check.ts",
+    "check": "node --env-file=.env --import tsx scripts/run-check.ts",
+    "scheduler": "node --env-file=.env --import tsx scripts/local-scheduler.ts",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

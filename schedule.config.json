@@ -1,0 +1,10 @@
+{
+  "timezone": "Africa/Cairo",
+  "defaultInterval": "5m",
+  "days": {
+    "wednesday": "1m"
+  },
+  "windows": [],
+  "errorAlertCooldown": "15m",
+  "notifyOnRecovery": true
+}
