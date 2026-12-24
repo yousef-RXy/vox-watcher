@@ -257,18 +257,89 @@ function discoverFutureDates(html: string, todayKey: string): string[] {
   return Array.from(dates).sort();
 }
 
-async function fetchHtml(url: string): Promise<string> {
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      Accept: 'text/html,application/xhtml+xml',
-    },
-  });
-  if (!res.ok) {
-    throw new Error(`VOX fetch failed (${res.status}) for ${url}`);
+const FETCH_TIMEOUT_MS = 12_000;
+const FETCH_MAX_ATTEMPTS = 2;
+const FETCH_RETRY_DELAY_MS = 1_000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function mergeCookies(jar: Map<string, string>, headers: Headers): void {
+  const setCookies =
+    typeof headers.getSetCookie === 'function' ? headers.getSetCookie() : [];
+  for (const raw of setCookies) {
+    const pair = raw.split(';')[0]?.trim();
+    if (!pair) continue;
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = pair.slice(0, eqIdx).trim();
+    const value = pair.slice(eqIdx + 1).trim();
+    if (name) jar.set(name, value);
   }
-  return res.text();
+}
+
+function formatCookieHeader(jar: Map<string, string>): string | undefined {
+  if (jar.size === 0) return undefined;
+  return Array.from(jar.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+async function fetchHtml(
+  url: string,
+  cookieJar: Map<string, string>,
+  referer?: string,
+): Promise<string> {
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= FETCH_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const headers: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept:
+          'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+        'Upgrade-Insecure-Requests': '1',
+      };
+      const cookie = formatCookieHeader(cookieJar);
+      if (cookie) headers.Cookie = cookie;
+      if (referer) headers.Referer = referer;
+
+      const res = await fetch(url, {
+        headers,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+
+      mergeCookies(cookieJar, res.headers);
+
+      if (!res.ok) {
+        const err = new Error(`VOX fetch failed (${res.status}) for ${url}`);
+        if (res.status >= 500 || res.status === 429) {
+          throw err;
+        }
+        throw Object.assign(err, { nonRetryable: true });
+      }
+
+      return await res.text();
+    } catch (err) {
+      lastError = err;
+      const nonRetryable =
+        typeof err === 'object' &&
+        err !== null &&
+        'nonRetryable' in err &&
+        Boolean((err as { nonRetryable?: boolean }).nonRetryable);
+      if (nonRetryable || attempt === FETCH_MAX_ATTEMPTS) {
+        throw err;
+      }
+      await sleep(FETCH_RETRY_DELAY_MS * attempt);
+    }
+  }
+
+  throw lastError;
 }
 
 export async function fetchCinemaSchedule(
@@ -276,7 +347,8 @@ export async function fetchCinemaSchedule(
 ): Promise<ScheduleEntry[]> {
   const todayKey = getCairoToday();
   const rootUrl = `${BASE_URL}/showtimes/${cinema}`;
-  const rootHtml = await fetchHtml(rootUrl);
+  const cookieJar = new Map<string, string>();
+  const rootHtml = await fetchHtml(rootUrl, cookieJar);
 
   const entries: ScheduleEntry[] = extractShowtimesFromHtml(
     rootHtml,
@@ -285,15 +357,9 @@ export async function fetchCinemaSchedule(
   );
   const futureDates = discoverFutureDates(rootHtml, todayKey);
 
-  const futureResults = await Promise.all(
-    futureDates.map(async date => {
-      const html = await fetchHtml(`${rootUrl}?d=${date}`);
-      return extractShowtimesFromHtml(html, cinema, date);
-    }),
-  );
-
-  for (const list of futureResults) {
-    entries.push(...list);
+  for (const date of futureDates) {
+    const html = await fetchHtml(`${rootUrl}?d=${date}`, cookieJar, rootUrl);
+    entries.push(...extractShowtimesFromHtml(html, cinema, date));
   }
 
   return entries;

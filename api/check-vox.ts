@@ -26,13 +26,20 @@ async function sendInBatches(tasks: Array<() => Promise<void>>): Promise<void> {
 
 export async function runCheckCycle(): Promise<{
   cinemasChecked: number;
+  failedCinemas: Array<{ cinema: string; error: string }>;
   usersChecked: number;
   alertsSent: number;
   removed403: number;
 }> {
   const subs = await getAllSubs();
   if (subs.length === 0) {
-    return { cinemasChecked: 0, usersChecked: 0, alertsSent: 0, removed403: 0 };
+    return {
+      cinemasChecked: 0,
+      failedCinemas: [],
+      usersChecked: 0,
+      alertsSent: 0,
+      removed403: 0,
+    };
   }
 
   const uniqueCinemas = Array.from(
@@ -40,8 +47,9 @@ export async function runCheckCycle(): Promise<{
   );
   const currentByCinema = new Map<string, ScheduleEntry[]>();
   const addedByCinema = new Map<string, ScheduleEntry[]>();
+  const failedCinemas: Array<{ cinema: string; error: string }> = [];
 
-  await Promise.all(
+  const results = await Promise.allSettled(
     uniqueCinemas.map(async cinema => {
       const prev = await loadPreviousSchedule(cinema);
       const curr = await fetchCinemaSchedule(cinema);
@@ -51,6 +59,18 @@ export async function runCheckCycle(): Promise<{
       await saveScheduleSnapshot(cinema, curr);
     }),
   );
+
+  results.forEach((result, idx) => {
+    if (result.status === 'rejected') {
+      const cinema = uniqueCinemas[idx];
+      const message =
+        result.reason instanceof Error
+          ? result.reason.message
+          : String(result.reason);
+      console.error(`Failed to check cinema "${cinema}":`, result.reason);
+      failedCinemas.push({ cinema, error: message });
+    }
+  });
 
   const now = Date.now();
   let alertsSent = 0;
@@ -109,7 +129,8 @@ export async function runCheckCycle(): Promise<{
   await sendInBatches(tasks);
 
   return {
-    cinemasChecked: uniqueCinemas.length,
+    cinemasChecked: currentByCinema.size,
+    failedCinemas,
     usersChecked: subs.length,
     alertsSent,
     removed403,
@@ -129,7 +150,9 @@ export default async function handler(
   }
 
   const result = await runCheckCycle();
-  res.statusCode = 200;
+  const allFailed =
+    result.cinemasChecked === 0 && result.failedCinemas.length > 0;
+  res.statusCode = allFailed ? 502 : 200;
   res.setHeader('Content-Type', 'application/json');
   res.end(JSON.stringify(result));
 }
