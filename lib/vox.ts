@@ -43,7 +43,6 @@ export type Subscription = {
   experiences: string[];
   includeUnavailable: boolean;
   notifyOnChange: boolean;
-  intervalMinutes: number;
   lastSentAt: number;
 };
 
@@ -92,11 +91,6 @@ export function normalizeSub(
       : [],
     includeUnavailable: Boolean(raw.includeUnavailable),
     notifyOnChange: raw.notifyOnChange !== false,
-    intervalMinutes:
-      typeof raw.intervalMinutes === 'number' &&
-      Number.isFinite(raw.intervalMinutes)
-        ? Math.max(0, raw.intervalMinutes)
-        : 0,
     lastSentAt:
       typeof raw.lastSentAt === 'number' && Number.isFinite(raw.lastSentAt)
         ? raw.lastSentAt

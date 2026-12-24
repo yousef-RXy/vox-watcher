@@ -32,16 +32,6 @@ const EXPERIENCE_OPTIONS = [
   { label: 'KIDS', value: 'kids' },
 ];
 
-const INTERVAL_OPTIONS = [
-  { label: 'Off', value: 0 },
-  { label: '5m', value: 5 },
-  { label: '15m', value: 15 },
-  { label: '30m', value: 30 },
-  { label: '1h', value: 60 },
-  { label: '2h', value: 120 },
-  { label: '6h', value: 360 },
-];
-
 const MOVIE_CACHE_PREFIX = 'vox:movies_idx:';
 
 type TelegramUpdate = {
@@ -91,7 +81,6 @@ function defaultSub(chatId: string): Subscription {
     experiences: [],
     includeUnavailable: false,
     notifyOnChange: true,
-    intervalMinutes: 0,
     lastSentAt: 0,
   };
 }
@@ -104,7 +93,6 @@ function statusText(sub: Subscription): string {
     `Experiences: ${sub.experiences.length ? sub.experiences.join(', ') : 'All'}`,
     `Include unavailable: ${sub.includeUnavailable ? 'on' : 'off'}`,
     `Instant change alerts: ${sub.notifyOnChange ? 'on' : 'off'}`,
-    `Digest interval: ${sub.intervalMinutes > 0 ? `every ${sub.intervalMinutes} min` : 'off'}`,
   ].join('\n');
 }
 
@@ -114,10 +102,7 @@ function mainMenuKeyboard(sub: Subscription): InlineButton[][] {
       { text: 'Cinemas', callback_data: 'menu:cinema' },
       { text: 'Movies', callback_data: 'menu:movies' },
     ],
-    [
-      { text: 'Experiences', callback_data: 'menu:exp' },
-      { text: 'Digest Interval', callback_data: 'menu:every' },
-    ],
+    [{ text: 'Experiences', callback_data: 'menu:exp' }],
     [
       {
         text: `Unavailable: ${sub.includeUnavailable ? 'ON' : 'OFF'}`,
@@ -167,20 +152,6 @@ function experiencesKeyboard(sub: Subscription): InlineButton[][] {
       { text: mark('All', active.length === 0), callback_data: 'exp:clear' },
       { text: 'Done', callback_data: 'menu:main' },
     ],
-  ];
-}
-
-function intervalKeyboard(sub: Subscription): InlineButton[][] {
-  return [
-    INTERVAL_OPTIONS.slice(0, 4).map(opt => ({
-      text: mark(opt.label, sub.intervalMinutes === opt.value),
-      callback_data: `every:${opt.value}`,
-    })),
-    INTERVAL_OPTIONS.slice(4).map(opt => ({
-      text: mark(opt.label, sub.intervalMinutes === opt.value),
-      callback_data: `every:${opt.value}`,
-    })),
-    [{ text: 'Back', callback_data: 'menu:main' }],
   ];
 }
 
@@ -352,16 +323,6 @@ export async function handleTelegramUpdate(
       return;
     }
 
-    if (data === 'menu:every') {
-      await editTelegramMessage(
-        chatId,
-        messageId,
-        'Pick periodic digest interval:',
-        intervalKeyboard(sub),
-      );
-      return;
-    }
-
     if (data === 'cinema:clear') {
       sub.cinemas = [];
       await saveSub(sub);
@@ -428,18 +389,6 @@ export async function handleTelegramUpdate(
       }
       const view = await moviesKeyboard(sub);
       await editTelegramMessage(chatId, messageId, view.text, view.buttons);
-      return;
-    }
-
-    if (data.startsWith('every:')) {
-      sub.intervalMinutes = Number(data.slice('every:'.length)) || 0;
-      await saveSub(sub);
-      await editTelegramMessage(
-        chatId,
-        messageId,
-        'Pick periodic digest interval:',
-        intervalKeyboard(sub),
-      );
       return;
     }
 
@@ -585,37 +534,6 @@ export async function handleTelegramUpdate(
     if (arg.toLowerCase() === 'on') sub.notifyOnChange = true;
     else if (arg.toLowerCase() === 'off') sub.notifyOnChange = false;
     else sub.notifyOnChange = !sub.notifyOnChange;
-    await saveSub(sub);
-    await sendMainMenu(chatId, sub);
-    return;
-  }
-
-  if (cmd === '/every') {
-    if (!arg) {
-      await sendTelegramWithButtons(
-        chatId,
-        'Pick periodic digest interval:',
-        intervalKeyboard(sub),
-      );
-      return;
-    }
-    const lower = arg.toLowerCase();
-    if (lower === 'off' || lower === '0') {
-      sub.intervalMinutes = 0;
-    } else {
-      const match = lower.match(/^(\d+)\s*(m|min|h|hr)?$/);
-      if (!match) {
-        await sendTelegramWithButtons(
-          chatId,
-          'Use values like 15m, 2h, or off.',
-          intervalKeyboard(sub),
-        );
-        return;
-      }
-      const num = Number(match[1]);
-      const unit = match[2] ?? 'm';
-      sub.intervalMinutes = unit.startsWith('h') ? num * 60 : num;
-    }
     await saveSub(sub);
     await sendMainMenu(chatId, sub);
     return;

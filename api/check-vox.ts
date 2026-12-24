@@ -77,9 +77,6 @@ export async function runCheckCycle(): Promise<{
   let removed403 = 0;
 
   const tasks = subs.map(sub => async () => {
-    const dueForDigest =
-      sub.intervalMinutes > 0 &&
-      now - sub.lastSentAt >= sub.intervalMinutes * 60_000;
     const branches = resolveCinemas(sub);
     const sections: string[] = [];
 
@@ -91,16 +88,6 @@ export async function runCheckCycle(): Promise<{
           sections.push(
             `New showtimes added:\n${formatShowtimesMessage(cinema, matchedAdded)}`,
           );
-        }
-      }
-    }
-
-    if (sections.length === 0 && dueForDigest) {
-      for (const cinema of branches) {
-        const curr = currentByCinema.get(cinema) ?? [];
-        const matched = filterSchedule(curr, sub);
-        if (matched.length > 0) {
-          sections.push(formatShowtimesMessage(cinema, matched));
         }
       }
     }
