@@ -38,3 +38,64 @@ Install dependencies:
 
 ```bash
 pnpm install
+```
+
+Create `.env` from `.env.example` and fill in your credentials, then start the polling runner:
+
+```bash
+pnpm exec tsx --env-file=.env dev-bot.ts
+```
+
+Type `check` in the terminal to trigger a manual scrape and alert cycle.
+
+## Deployment
+
+1. Push the repository to GitHub (keep `.env` out of version control).
+2. Import it into Vercel and configure the environment variables without surrounding quotes.
+3. Register the webhook once per bot:
+
+```bash
+curl -X POST "[https://api.telegram.org/bot](https://api.telegram.org/bot)<TELEGRAM_BOT_TOKEN>/setWebhook" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://<your-app>.vercel.app/api/telegram",
+    "secret_token": "<TELEGRAM_WEBHOOK_SECRET>",
+    "allowed_updates": ["message", "callback_query"]
+  }'
+```
+
+4. Register the command menu once per bot:
+
+```bash
+curl -X POST "[https://api.telegram.org/bot](https://api.telegram.org/bot)<TELEGRAM_BOT_TOKEN>/setMyCommands" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "commands": [
+      { "command": "status", "description": "Open settings menu" },
+      { "command": "now", "description": "Show matching showtimes now" },
+      { "command": "cinema", "description": "Pick VOX branches" },
+      { "command": "movies", "description": "Filter movies" },
+      { "command": "exp", "description": "Filter experiences" },
+      { "command": "every", "description": "Set digest interval" },
+      { "command": "alerts", "description": "Toggle instant change alerts" },
+      { "command": "unavailable", "description": "Toggle full showtimes" },
+      { "command": "subscribe", "description": "Subscribe to alerts" },
+      { "command": "unsubscribe", "description": "Stop all alerts" }
+    ]
+  }'
+```
+
+5. Schedule `GET https://<your-app>.vercel.app/api/check-vox` every 5 minutes on `cron-job.org` with header `Authorization: Bearer <CRON_SECRET>`.
+
+## Telegram Commands
+
+- `/start` or `/subscribe` — Subscribe and open the settings menu
+- `/status` or `/menu` — Open the interactive button menu
+- `/now` — Show matching showtimes right now
+- `/cinema` — Pick one or more branches (or pass comma-separated slugs, or `all`)
+- `/movies` — Pick one or more movies (or pass comma-separated keywords, or `all`)
+- `/exp` — Pick one or more formats (or pass comma-separated formats, or `all`)
+- `/every` — Set periodic digest interval (for example `15m`, `2h`, or `off`)
+- `/alerts` — Toggle instant change alerts
+- `/unavailable` — Toggle sold-out or unavailable showtimes
+- `/unsubscribe` or `/stop` — Remove your subscription
