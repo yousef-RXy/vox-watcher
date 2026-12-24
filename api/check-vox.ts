@@ -1,0 +1,135 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  deleteSub,
+  diffSchedules,
+  fetchCinemaSchedule,
+  filterSchedule,
+  formatShowtimesMessage,
+  getAllSubs,
+  loadPreviousSchedule,
+  resolveCinemas,
+  saveScheduleSnapshot,
+  saveSub,
+  sendTelegramMessage,
+  splitTelegramMessage,
+  TelegramApiError,
+  type ScheduleEntry,
+} from '../lib/vox.js';
+
+const BATCH_SIZE = 10;
+
+async function sendInBatches(tasks: Array<() => Promise<void>>): Promise<void> {
+  for (let i = 0; i < tasks.length; i += BATCH_SIZE) {
+    await Promise.allSettled(tasks.slice(i, i + BATCH_SIZE).map(fn => fn()));
+  }
+}
+
+export async function runCheckCycle(): Promise<{
+  cinemasChecked: number;
+  usersChecked: number;
+  alertsSent: number;
+  removed403: number;
+}> {
+  const subs = await getAllSubs();
+  if (subs.length === 0) {
+    return { cinemasChecked: 0, usersChecked: 0, alertsSent: 0, removed403: 0 };
+  }
+
+  const uniqueCinemas = Array.from(
+    new Set(subs.flatMap(s => resolveCinemas(s))),
+  );
+  const currentByCinema = new Map<string, ScheduleEntry[]>();
+  const addedByCinema = new Map<string, ScheduleEntry[]>();
+
+  await Promise.all(
+    uniqueCinemas.map(async cinema => {
+      const prev = await loadPreviousSchedule(cinema);
+      const curr = await fetchCinemaSchedule(cinema);
+      const added = diffSchedules(prev, curr);
+      currentByCinema.set(cinema, curr);
+      addedByCinema.set(cinema, added);
+      await saveScheduleSnapshot(cinema, curr);
+    }),
+  );
+
+  const now = Date.now();
+  let alertsSent = 0;
+  let removed403 = 0;
+
+  const tasks = subs.map(sub => async () => {
+    const dueForDigest =
+      sub.intervalMinutes > 0 &&
+      now - sub.lastSentAt >= sub.intervalMinutes * 60_000;
+    const branches = resolveCinemas(sub);
+    const sections: string[] = [];
+
+    if (sub.notifyOnChange) {
+      for (const cinema of branches) {
+        const added = addedByCinema.get(cinema) ?? [];
+        const matchedAdded = filterSchedule(added, sub);
+        if (matchedAdded.length > 0) {
+          sections.push(
+            `New showtimes added:\n${formatShowtimesMessage(cinema, matchedAdded)}`,
+          );
+        }
+      }
+    }
+
+    if (sections.length === 0 && dueForDigest) {
+      for (const cinema of branches) {
+        const curr = currentByCinema.get(cinema) ?? [];
+        const matched = filterSchedule(curr, sub);
+        if (matched.length > 0) {
+          sections.push(formatShowtimesMessage(cinema, matched));
+        }
+      }
+    }
+
+    if (sections.length === 0) return;
+
+    try {
+      for (const section of sections) {
+        for (const chunk of splitTelegramMessage(section)) {
+          await sendTelegramMessage(sub.chatId, chunk);
+        }
+      }
+      alertsSent += 1;
+      sub.lastSentAt = now;
+      await saveSub(sub);
+    } catch (err) {
+      if (err instanceof TelegramApiError && err.status === 403) {
+        await deleteSub(sub.chatId);
+        removed403 += 1;
+        return;
+      }
+      throw err;
+    }
+  });
+
+  await sendInBatches(tasks);
+
+  return {
+    cinemasChecked: uniqueCinemas.length,
+    usersChecked: subs.length,
+    alertsSent,
+    removed403,
+  };
+}
+
+export default async function handler(
+  req: IncomingMessage,
+  res: ServerResponse,
+) {
+  const cronSecret = process.env.CRON_SECRET;
+  const auth = req.headers.authorization;
+  if (!cronSecret || auth !== `Bearer ${cronSecret}`) {
+    res.statusCode = 401;
+    res.end('Unauthorized');
+    return;
+  }
+
+  const result = await runCheckCycle();
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(result));
+}
