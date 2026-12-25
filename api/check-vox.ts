@@ -90,6 +90,7 @@ export async function runCheckCycle(): Promise<{
         const matchedNewMovies = filterSchedule(newMovies, {
           ...sub,
           movies: [],
+          experiences: [],
         });
         const notifiedNewMovieKeys = new Set(
           matchedNewMovies.map(e => e.movie.trim().toLowerCase()),
