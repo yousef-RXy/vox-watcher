@@ -20,6 +20,8 @@ const CINEMA_LABELS: Record<string, string> = {
 };
 
 const SCHEDULE_KEY_PREFIX = 'vox:schedule:';
+const KNOWN_MOVIES_KEY_PREFIX = 'vox:known_movies:';
+const KNOWN_MOVIES_TTL_MS = 14 * 86_400_000;
 const BASE_URL = 'https://egy.voxcinemas.com';
 
 export type ShowtimeSlot = {
@@ -238,17 +240,28 @@ function extractShowtimesFromHtml(
   });
 }
 
-function discoverFutureDates(html: string, todayKey: string): string[] {
+function discoverFutureDates(
+  html: string,
+  todayKey: string,
+): Array<{ date: string; queryParam: string }> {
   const $ = cheerio.load(html);
-  const dates = new Set<string>();
+  const byDate = new Map<string, string>();
   $('a[href*="?d="], a[href*="&d="]').each((_, el) => {
     const href = $(el).attr('href') ?? '';
-    const match = href.match(/[?&]d=(\d{4}-\d{2}-\d{2})/);
-    if (match && match[1] !== todayKey) {
-      dates.add(match[1]);
+    const match = href.match(/[?&]d=(\d{8}|\d{4}-\d{2}-\d{2})/);
+    if (!match) return;
+    const raw = match[1];
+    const formatted =
+      raw.length === 8
+        ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`
+        : raw;
+    if (formatted !== todayKey && !byDate.has(formatted)) {
+      byDate.set(formatted, raw);
     }
   });
-  return Array.from(dates).sort();
+  return Array.from(byDate.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, queryParam]) => ({ date, queryParam }));
 }
 
 const FETCH_TIMEOUT_MS = 12_000;
@@ -351,8 +364,12 @@ export async function fetchCinemaSchedule(
   );
   const futureDates = discoverFutureDates(rootHtml, todayKey);
 
-  for (const date of futureDates) {
-    const html = await fetchHtml(`${rootUrl}?d=${date}`, cookieJar, rootUrl);
+  for (const { date, queryParam } of futureDates) {
+    const html = await fetchHtml(
+      `${rootUrl}?d=${queryParam}`,
+      cookieJar,
+      rootUrl,
+    );
     entries.push(...extractShowtimesFromHtml(html, cinema, date));
   }
 
@@ -389,14 +406,63 @@ export async function getScheduleForCinema(
   return fresh;
 }
 
+export async function loadKnownMovies(
+  cinema: string,
+): Promise<Map<string, number>> {
+  const raw = await redis.get<Record<string, number> | string>(
+    `${KNOWN_MOVIES_KEY_PREFIX}${cinema}`,
+  );
+  const parsed: Record<string, number> = !raw
+    ? {}
+    : typeof raw === 'string'
+      ? JSON.parse(raw)
+      : raw;
+  const cutoff = Date.now() - KNOWN_MOVIES_TTL_MS;
+  const result = new Map<string, number>();
+  for (const [movie, seenAt] of Object.entries(parsed)) {
+    if (typeof seenAt === 'number' && seenAt >= cutoff) {
+      result.set(movie.toLowerCase(), seenAt);
+    }
+  }
+  return result;
+}
+
+export async function saveKnownMovies(
+  cinema: string,
+  known: Map<string, number>,
+  entries: ScheduleEntry[],
+): Promise<void> {
+  const now = Date.now();
+  const cutoff = now - KNOWN_MOVIES_TTL_MS;
+  const obj: Record<string, number> = {};
+  for (const [movie, seenAt] of known.entries()) {
+    if (seenAt >= cutoff) obj[movie] = seenAt;
+  }
+  for (const entry of entries) {
+    const key = entry.movie.trim().toLowerCase();
+    if (key) obj[key] = now;
+  }
+  await redis.set(`${KNOWN_MOVIES_KEY_PREFIX}${cinema}`, JSON.stringify(obj));
+}
+
 export function diffNewMovies(
   previous: ScheduleEntry[],
   current: ScheduleEntry[],
+  knownMovies?: Map<string, number>,
 ): ScheduleEntry[] {
-  if (previous.length === 0) return [];
-  const prevMovies = new Set(previous.map(e => e.movie.trim().toLowerCase()));
+  if (previous.length === 0 && (!knownMovies || knownMovies.size === 0)) {
+    return [];
+  }
+  const seen = new Set<string>(
+    previous.map(e => e.movie.trim().toLowerCase()),
+  );
+  if (knownMovies) {
+    for (const movie of knownMovies.keys()) {
+      seen.add(movie.toLowerCase());
+    }
+  }
   return current.filter(
-    entry => !prevMovies.has(entry.movie.trim().toLowerCase()),
+    entry => !seen.has(entry.movie.trim().toLowerCase()),
   );
 }
 

@@ -7,8 +7,10 @@ import {
   filterSchedule,
   formatShowtimesMessage,
   getAllSubs,
+  loadKnownMovies,
   loadPreviousSchedule,
   resolveCinemas,
+  saveKnownMovies,
   saveScheduleSnapshot,
   saveSub,
   sendTelegramMessage,
@@ -58,14 +60,20 @@ export async function runCheckCycle(options?: {
 
   const results = await Promise.allSettled(
     uniqueCinemas.map(async cinema => {
-      const prev = await loadPreviousSchedule(cinema);
+      const [prev, knownMovies] = await Promise.all([
+        loadPreviousSchedule(cinema),
+        loadKnownMovies(cinema),
+      ]);
       const curr = await fetchCinemaSchedule(cinema);
       const added = diffSchedules(prev, curr);
-      const newMovies = diffNewMovies(prev, curr);
+      const newMovies = diffNewMovies(prev, curr, knownMovies);
       currentByCinema.set(cinema, curr);
       addedByCinema.set(cinema, added);
       newMoviesByCinema.set(cinema, newMovies);
-      await saveScheduleSnapshot(cinema, curr);
+      await Promise.all([
+        saveScheduleSnapshot(cinema, curr),
+        saveKnownMovies(cinema, knownMovies, curr),
+      ]);
       if (added.length > 0 && options?.onNewShowtimes) {
         try {
           await options.onNewShowtimes(cinema, added);
