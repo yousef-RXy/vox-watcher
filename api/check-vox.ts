@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   deleteSub,
+  diffNewMovies,
   diffSchedules,
   fetchCinemaSchedule,
   filterSchedule,
@@ -47,6 +48,7 @@ export async function runCheckCycle(): Promise<{
   );
   const currentByCinema = new Map<string, ScheduleEntry[]>();
   const addedByCinema = new Map<string, ScheduleEntry[]>();
+  const newMoviesByCinema = new Map<string, ScheduleEntry[]>();
   const failedCinemas: Array<{ cinema: string; error: string }> = [];
 
   const results = await Promise.allSettled(
@@ -54,8 +56,10 @@ export async function runCheckCycle(): Promise<{
       const prev = await loadPreviousSchedule(cinema);
       const curr = await fetchCinemaSchedule(cinema);
       const added = diffSchedules(prev, curr);
+      const newMovies = diffNewMovies(prev, curr);
       currentByCinema.set(cinema, curr);
       addedByCinema.set(cinema, added);
+      newMoviesByCinema.set(cinema, newMovies);
       await saveScheduleSnapshot(cinema, curr);
     }),
   );
@@ -82,7 +86,23 @@ export async function runCheckCycle(): Promise<{
 
     if (sub.notifyOnChange) {
       for (const cinema of branches) {
-        const added = addedByCinema.get(cinema) ?? [];
+        const newMovies = newMoviesByCinema.get(cinema) ?? [];
+        const matchedNewMovies = filterSchedule(newMovies, {
+          ...sub,
+          movies: [],
+        });
+        const notifiedNewMovieKeys = new Set(
+          matchedNewMovies.map(e => e.movie.trim().toLowerCase()),
+        );
+        if (matchedNewMovies.length > 0) {
+          sections.push(
+            `New movie(s) dropped:\n${formatShowtimesMessage(cinema, matchedNewMovies)}`,
+          );
+        }
+
+        const added = (addedByCinema.get(cinema) ?? []).filter(
+          e => !notifiedNewMovieKeys.has(e.movie.trim().toLowerCase()),
+        );
         const matchedAdded = filterSchedule(added, sub);
         if (matchedAdded.length > 0) {
           sections.push(

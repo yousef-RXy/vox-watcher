@@ -389,6 +389,17 @@ export async function getScheduleForCinema(
   return fresh;
 }
 
+export function diffNewMovies(
+  previous: ScheduleEntry[],
+  current: ScheduleEntry[],
+): ScheduleEntry[] {
+  if (previous.length === 0) return [];
+  const prevMovies = new Set(previous.map(e => e.movie.trim().toLowerCase()));
+  return current.filter(
+    entry => !prevMovies.has(entry.movie.trim().toLowerCase()),
+  );
+}
+
 export function diffSchedules(
   previous: ScheduleEntry[],
   current: ScheduleEntry[],
