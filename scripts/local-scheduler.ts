@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runCheckCycle } from '../api/check-vox.js';
-import { sendTelegramMessage } from '../lib/vox.js';
+import { sendTelegramMessage, type ScheduleEntry } from '../lib/vox.js';
 
 type TimeWindowRule = {
   days?: string[];
@@ -185,6 +186,25 @@ async function notifyAdmin(text: string): Promise<void> {
   }
 }
 
+async function invokeLocalHook(
+  cinema: string,
+  added: ScheduleEntry[],
+): Promise<void> {
+  const hookSetting = process.env.ON_NEW_SHOWTIMES_HOOK?.trim();
+  if (!hookSetting) return;
+  const resolved = path.resolve(process.cwd(), hookSetting);
+  if (!fs.existsSync(resolved)) return;
+  const mod = (await import(pathToFileURL(resolved).href)) as {
+    default?: (payload: {
+      cinema: string;
+      added: ScheduleEntry[];
+    }) => Promise<void> | void;
+  };
+  if (typeof mod.default === 'function') {
+    await mod.default({ cinema, added });
+  }
+}
+
 async function main(): Promise<void> {
   let activeConfig = DEFAULT_CONFIG;
   let lastRunAt = 0;
@@ -221,7 +241,9 @@ async function main(): Promise<void> {
         : 15 * 60_000;
 
       try {
-        const result = await runCheckCycle();
+        const result = await runCheckCycle({
+          onNewShowtimes: invokeLocalHook,
+        });
         logLine(
           'INFO',
           `Check done (${label}): checked=${result.cinemasChecked}, failed=${result.failedCinemas.length}, users=${result.usersChecked}, alerts=${result.alertsSent}`,

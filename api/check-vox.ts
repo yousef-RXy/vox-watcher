@@ -25,7 +25,12 @@ async function sendInBatches(tasks: Array<() => Promise<void>>): Promise<void> {
   }
 }
 
-export async function runCheckCycle(): Promise<{
+export async function runCheckCycle(options?: {
+  onNewShowtimes?: (
+    cinema: string,
+    added: ScheduleEntry[],
+  ) => Promise<void> | void;
+}): Promise<{
   cinemasChecked: number;
   failedCinemas: Array<{ cinema: string; error: string }>;
   usersChecked: number;
@@ -61,6 +66,16 @@ export async function runCheckCycle(): Promise<{
       addedByCinema.set(cinema, added);
       newMoviesByCinema.set(cinema, newMovies);
       await saveScheduleSnapshot(cinema, curr);
+      if (added.length > 0 && options?.onNewShowtimes) {
+        try {
+          await options.onNewShowtimes(cinema, added);
+        } catch (hookErr) {
+          console.error(
+            `onNewShowtimes hook failed for "${cinema}":`,
+            hookErr,
+          );
+        }
+      }
     }),
   );
 
